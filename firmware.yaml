@@ -102,9 +102,35 @@ pipsolar:
 # ============================================================================
 
 globals:
-  - id: select_syncing      
+  - id: select_syncing
     type: bool
     initial_value: 'false'
+
+  # Smart Automation Variables
+  - id: auto_mode_enabled
+    type: bool
+    initial_value: 'false'
+
+  - id: scheduler_enabled
+    type: bool
+    initial_value: 'false'
+
+  - id: last_mode_switch_time
+    type: unsigned long
+    initial_value: '0'
+
+  # Hysteresis Battery Protection
+  - id: hysteresis_state
+    type: bool
+    initial_value: 'true'  # true = above green line (normal mode), false = below red line (utility mode)
+
+# ============================================================================
+# TIME COMPONENT
+# ============================================================================
+time:
+  - platform: homeassistant
+    id: homeassistant_time
+    timezone: Europe/Bucharest
 
 # ============================================================================
 # BUTTONS
@@ -120,6 +146,18 @@ button:
     name: "Reset to Factory Defaults"
     entity_category: config
     disabled_by_default: True
+
+  - platform: template
+    name: Force Grid Charge Now
+    entity_category: config
+    icon: mdi:battery-charging
+    on_press:
+      - select.set:
+          id: inverter0_output_source_priority_select
+          option: "Solar/Utility/Battery"
+      - select.set:
+          id: select_max_ac_charging_current
+          option: "60A"
 # ============================================================================
 # SENSORS (Diagnostic)
 # ============================================================================
@@ -142,6 +180,7 @@ sensor:
       icon: mdi:flash
     inverter_heat_sink_temperature:
       name: Heat sink temperature
+      id: inverter0_heat_sink_temp
       icon: mdi:thermometer
 
     # PV1 MPPT
@@ -153,6 +192,7 @@ sensor:
       icon: mdi:current-dc
     pv1_charging_power:
       name: PV1 power
+      id: inverter0_pv1_power
       icon: mdi:solar-power
 
     # PV2 MPPT
@@ -164,18 +204,29 @@ sensor:
       icon: mdi:current-dc
     pv2_charging_power:
       name: PV2 power
+      id: inverter0_pv2_power
       icon: mdi:solar-power      
           
     # Battery measurements
     battery_voltage:
       name: Battery voltage
+      id: inverter0_battery_voltage
       icon: mdi:battery
     battery_charging_current:
       name: Battery charging current
+      id: inverter0_battery_charging_current
       icon: mdi:battery-charging
     battery_discharge_current:
       name: Battery discharge current
+      id: inverter0_battery_discharge_current
       icon: mdi:battery-minus
+    battery_capacity_percent:
+      name: Battery percentage
+      id: battery_percentage
+      unit_of_measurement: "%"
+      device_class: battery
+      state_class: measurement
+      icon: mdi:battery
 
     # Battery configuration readback (with direct sync)
     battery_under_voltage:
@@ -187,7 +238,7 @@ sensor:
         then:
           - lambda: |-
               if (id(select_syncing)) return;  // Prevent recursion
-              auto select_state = id(select_battery_under_voltage).current_option();
+              auto select_state = id(select_battery_under_voltage).state;
               auto sensor_value = str_sprintf("%.1f", x);
               if (select_state != sensor_value) {
                 id(select_syncing) = true;              
@@ -212,7 +263,7 @@ sensor:
         then:
           - lambda: |-
               if (id(select_syncing)) return;  // Prevent recursion
-              auto select_state = id(select_battery_float_charge_voltage).current_option();
+              auto select_state = id(select_battery_float_charge_voltage).state;
               auto sensor_value = str_sprintf("%.1f", x);
               if (select_state != sensor_value) {
                 id(select_syncing) = true;              
@@ -232,7 +283,7 @@ sensor:
         then:
           - lambda: |-
               if (id(select_syncing)) return;  // Prevent recursion
-              auto select_state = id(select_battery_recharge_voltage).current_option();
+              auto select_state = id(select_battery_recharge_voltage).state;
               auto sensor_value = str_sprintf("%.1f", x);
               if (select_state != sensor_value) {
                 id(select_syncing) = true;              
@@ -252,7 +303,7 @@ sensor:
         then:
           - lambda: |-
               if (id(select_syncing)) return;  // Prevent recursion          
-              auto select_state = id(select_battery_redischarge_voltage).current_option();
+              auto select_state = id(select_battery_redischarge_voltage).state;
               auto sensor_value = str_sprintf("%.1f", x);
               if (select_state != sensor_value) {
                 id(select_syncing) = true;              
@@ -293,6 +344,7 @@ sensor:
       icon: mdi:sine-wave
     output_load_percent:
       name: Output load percent
+      id: inverter0_output_load_percent
       icon: mdi:gauge
     output_mode:
       name: Output mode
@@ -314,7 +366,52 @@ sensor:
     force_update: true
     entity_category: diagnostic
     lambda: |-
-      return 45.0;      
+      return 45.0;
+
+  - platform: template
+    name: "Total PV Power"
+    id: total_pv_power
+    unit_of_measurement: "W"
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      float pv1 = 0.0;
+      float pv2 = 0.0;
+      if (id(inverter0_pv1_power).has_state()) {
+        pv1 = id(inverter0_pv1_power).state;
+      }
+      if (id(inverter0_pv2_power).has_state()) {
+        pv2 = id(inverter0_pv2_power).state;
+      }
+      return pv1 + pv2;
+
+  - platform: template
+    name: "Battery Power Flow"
+    id: battery_power_flow
+    unit_of_measurement: "W"
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      float voltage = 0.0;
+      float charge = 0.0;
+      float discharge = 0.0;
+
+      if (id(inverter0_battery_voltage).has_state()) {
+        voltage = id(inverter0_battery_voltage).state;
+      }
+      if (id(inverter0_battery_charging_current).has_state()) {
+        charge = id(inverter0_battery_charging_current).state;
+      }
+      if (id(inverter0_battery_discharge_current).has_state()) {
+        discharge = id(inverter0_battery_discharge_current).state;
+      }
+
+      if (voltage == 0.0) return 0.0;
+      return (charge - discharge) * voltage;      
 
 # ============================================================================
 # BINARY SENSORS (Diagnostic)
@@ -474,6 +571,30 @@ binary_sensor:
       icon: mdi:battery-sync
 
 # ============================================================================
+# BINARY SENSORS - Smart Automation
+# ============================================================================
+  - platform: template
+    name: Auto Mode Active
+    id: auto_mode_active
+    icon: mdi:robot
+    lambda: |-
+      return id(auto_mode_enabled);
+
+  - platform: template
+    name: Scheduler Active
+    id: scheduler_active
+    icon: mdi:calendar-clock
+    lambda: |-
+      return id(scheduler_enabled);
+
+  - platform: template
+    name: Hysteresis State
+    id: hysteresis_state_sensor
+    icon: mdi:battery-heart-variant
+    lambda: |-
+      return id(hysteresis_state);
+
+# ============================================================================
 # TEXT SENSORS (Diagnostic)
 # ============================================================================
 text_sensor:
@@ -500,6 +621,27 @@ text_sensor:
               else if (x == "F") dstate = "Fault";
               else if (x == "D") dstate = "Shutdown";
               id(device_mode_str).publish_state(dstate);
+
+  - platform: template
+    name: Battery Protection Zone
+    id: battery_protection_zone
+    icon: mdi:shield-check
+    lambda: |-
+      if (!id(switch_hysteresis_protection).state) {
+        return {"Disabled"};
+      }
+      float battery_pct = id(battery_percentage).state;
+      float red_line = id(num_battery_red_line).state;
+      float green_line = id(num_battery_green_line).state;
+
+      if (isnan(battery_pct)) return {"Unknown"};
+
+      if (id(hysteresis_state)) {
+        return {"Normal Mode (Above Green)"};
+      } else {
+        return {"Grid Mode (Below Red)"};
+      }
+    update_interval: 30s
 
 # ============================================================================
 # LIGHTS (Diagnostic)
@@ -770,6 +912,7 @@ select:
     pipsolar_id: inverter0
     charger_source_priority:
       name: Charger Source Priority
+      id: inverter0_charger_source_priority_select
       entity_category: config
       icon: mdi:battery-charging-wireless
       optionsmap:
@@ -780,3 +923,439 @@ select:
         "1": "Solar first"
         "2": "Solar and utility"
         "3": "Solar charging only"
+
+# ============================================================================
+# SWITCHES - Smart Automation Controls
+# ============================================================================
+switch:
+  - platform: template
+    name: Enable Auto Mode Switching
+    id: switch_auto_mode
+    icon: mdi:robot
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - globals.set:
+          id: auto_mode_enabled
+          value: 'true'
+      - logger.log: "Auto mode switching enabled"
+    on_turn_off:
+      - globals.set:
+          id: auto_mode_enabled
+          value: 'false'
+      - logger.log: "Auto mode switching disabled"
+
+  - platform: template
+    name: Enable Time-Based Scheduler
+    id: switch_scheduler
+    icon: mdi:calendar-clock
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - globals.set:
+          id: scheduler_enabled
+          value: 'true'
+      - logger.log: "Time-based scheduler enabled"
+    on_turn_off:
+      - globals.set:
+          id: scheduler_enabled
+          value: 'false'
+      - logger.log: "Time-based scheduler disabled"
+
+  - platform: template
+    name: Enable Battery Protection
+    id: switch_battery_protection
+    icon: mdi:shield-battery
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    name: Enable Load Shedding
+    id: switch_load_shedding
+    icon: mdi:power-plug-off
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: template
+    name: Enable Hysteresis Battery Protection
+    id: switch_hysteresis_protection
+    icon: mdi:battery-heart-variant
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+# ============================================================================
+# NUMBER INPUTS - Scheduling Configuration
+# ============================================================================
+number:
+  # Battery Protection Thresholds
+  - platform: template
+    name: Low Battery Alert Level
+    id: num_low_battery_alert
+    icon: mdi:battery-alert
+    entity_category: config
+    mode: slider
+    min_value: 10
+    max_value: 50
+    step: 5
+    initial_value: 20
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Critical Battery Level
+    id: num_critical_battery
+    icon: mdi:battery-alert-variant
+    entity_category: config
+    mode: slider
+    min_value: 5
+    max_value: 30
+    step: 5
+    initial_value: 10
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: High Temperature Threshold
+    id: num_high_temp_threshold
+    icon: mdi:thermometer-alert
+    entity_category: config
+    mode: slider
+    min_value: 50
+    max_value: 80
+    step: 5
+    initial_value: 65
+    unit_of_measurement: "°C"
+    optimistic: true
+    restore_value: true
+
+  # Off-Peak Charging Schedule
+  - platform: template
+    name: Off-Peak Start Hour
+    id: num_offpeak_start
+    icon: mdi:clock-start
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 0
+    unit_of_measurement: "h"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Off-Peak End Hour
+    id: num_offpeak_end
+    icon: mdi:clock-end
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 7
+    unit_of_measurement: "h"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Off-Peak Target Battery %
+    id: num_offpeak_target
+    icon: mdi:battery-charging-100
+    entity_category: config
+    mode: slider
+    min_value: 50
+    max_value: 100
+    step: 10
+    initial_value: 100
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+  # Peak Hours Schedule
+  - platform: template
+    name: Peak Start Hour
+    id: num_peak_start
+    icon: mdi:clock-start
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 17
+    unit_of_measurement: "h"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Peak End Hour
+    id: num_peak_end
+    icon: mdi:clock-end
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 22
+    unit_of_measurement: "h"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Minimum Battery for Peak %
+    id: num_peak_min_battery
+    icon: mdi:battery-medium
+    entity_category: config
+    mode: slider
+    min_value: 20
+    max_value: 80
+    step: 10
+    initial_value: 50
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+  # Hysteresis Battery Protection Thresholds
+  - platform: template
+    name: Battery Red Line (Switch to Grid)
+    id: num_battery_red_line
+    icon: mdi:battery-alert
+    entity_category: config
+    mode: slider
+    min_value: 10
+    max_value: 50
+    step: 1
+    initial_value: 20
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Battery Green Line (Switch to Solar)
+    id: num_battery_green_line
+    icon: mdi:battery-check
+    entity_category: config
+    mode: slider
+    min_value: 30
+    max_value: 80
+    step: 1
+    initial_value: 50
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+
+# ============================================================================
+# INTERVALS - Smart Automation Logic
+# ============================================================================
+interval:
+  # Hysteresis Battery Protection - runs every 10 seconds
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            switch.is_on: switch_hysteresis_protection
+          then:
+            - lambda: |-
+                float battery_pct = id(battery_percentage).state;
+                float red_line = id(num_battery_red_line).state;
+                float green_line = id(num_battery_green_line).state;
+                bool current_state = id(hysteresis_state);
+
+                if (isnan(battery_pct) || isnan(red_line) || isnan(green_line)) {
+                  ESP_LOGW("hysteresis", "Invalid sensor values");
+                  return;
+                }
+
+                // Validate thresholds
+                if (green_line <= red_line) {
+                  ESP_LOGW("hysteresis", "Green line (%.0f%%) must be higher than red line (%.0f%%)", green_line, red_line);
+                  return;
+                }
+
+                bool mode_changed = false;
+
+                // Hysteresis logic
+                if (current_state) {
+                  // Currently in normal mode (above green line previously)
+                  if (battery_pct < red_line) {
+                    // Battery dropped below red line - switch to Utility First
+                    ESP_LOGW("hysteresis", "Battery %.0f%% below red line %.0f%% - Switching to Utility First", battery_pct, red_line);
+                    auto call = id(inverter0_output_source_priority_select).make_call();
+                    call.set_option("Utility first");
+                    call.perform();
+                    id(hysteresis_state) = false;
+                    mode_changed = true;
+                  }
+                } else {
+                  // Currently in utility mode (below red line previously)
+                  if (battery_pct > green_line) {
+                    // Battery rose above green line - switch to Solar/Battery/Utility
+                    ESP_LOGI("hysteresis", "Battery %.0f%% above green line %.0f%% - Switching to Solar/Battery/Utility", battery_pct, green_line);
+                    auto call = id(inverter0_output_source_priority_select).make_call();
+                    call.set_option("Solar/Battery/Utility");
+                    call.perform();
+                    id(hysteresis_state) = true;
+                    mode_changed = true;
+                  }
+                }
+
+                // Log current status periodically (every ~10 checks = 100 seconds)
+                static int log_counter = 0;
+                if (!mode_changed && (++log_counter % 10 == 0)) {
+                  const char* zone = current_state ? "above green" : "below red";
+                  ESP_LOGD("hysteresis", "Battery %.0f%% in %s zone (Red: %.0f%%, Green: %.0f%%)",
+                           battery_pct, zone, red_line, green_line);
+                }
+
+  # Smart Battery Protection - runs every 30 seconds
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            switch.is_on: switch_battery_protection
+          then:
+            - lambda: |-
+                float battery_pct = id(battery_percentage).state;
+                float temp = 0.0;
+                float high_temp = id(num_high_temp_threshold).state;
+
+                if (id(inverter0_heat_sink_temp).has_state()) {
+                  temp = id(inverter0_heat_sink_temp).state;
+                }
+
+                // Temperature-based charging reduction
+                if (temp > 0.0 && !isnan(high_temp) && temp > high_temp) {
+                  ESP_LOGW("automation", "High temperature detected: %.1f°C - Reducing charging", temp);
+                  auto call = id(select_max_charging_current).make_call();
+                  call.set_option("30A");
+                  call.perform();
+                }
+
+  # Time-based Scheduler - runs every 60 seconds
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            switch.is_on: switch_scheduler
+          then:
+            - lambda: |-
+                auto time = id(homeassistant_time).now();
+                if (!time.is_valid()) {
+                  ESP_LOGW("scheduler", "Time not synced yet");
+                  return;
+                }
+
+                int hour = time.hour;
+                float battery_pct = id(battery_percentage).state;
+
+                int offpeak_start = (int)id(num_offpeak_start).state;
+                int offpeak_end = (int)id(num_offpeak_end).state;
+                float offpeak_target = id(num_offpeak_target).state;
+
+                int peak_start = (int)id(num_peak_start).state;
+                int peak_end = (int)id(num_peak_end).state;
+                float peak_min = id(num_peak_min_battery).state;
+
+                // Off-Peak Hours: Charge from grid if needed
+                bool in_offpeak = (offpeak_start <= offpeak_end) ?
+                                  (hour >= offpeak_start && hour < offpeak_end) :
+                                  (hour >= offpeak_start || hour < offpeak_end);
+
+                if (in_offpeak && battery_pct < offpeak_target) {
+                  ESP_LOGI("scheduler", "Off-peak charging: Battery %.0f%% < %.0f%%", battery_pct, offpeak_target);
+                  auto call = id(inverter0_output_source_priority_select).make_call();
+                  call.set_option("Solar/Utility/Battery");
+                  call.perform();
+
+                  auto call2 = id(select_max_ac_charging_current).make_call();
+                  call2.set_option("40A");
+                  call2.perform();
+                }
+
+                // Peak Hours: Ensure battery available, avoid grid
+                bool in_peak = (peak_start <= peak_end) ?
+                               (hour >= peak_start && hour < peak_end) :
+                               (hour >= peak_start || hour < peak_end);
+
+                if (in_peak) {
+                  if (battery_pct > peak_min) {
+                    ESP_LOGI("scheduler", "Peak hours: Using battery priority");
+                    auto call = id(inverter0_output_source_priority_select).make_call();
+                    call.set_option("Solar/Battery/Utility");
+                    call.perform();
+                  } else {
+                    ESP_LOGW("scheduler", "Peak hours but battery low: %.0f%% < %.0f%%", battery_pct, peak_min);
+                  }
+                }
+
+                // Normal hours: Solar first
+                if (!in_offpeak && !in_peak) {
+                  auto call = id(inverter0_output_source_priority_select).make_call();
+                  call.set_option("Solar/Battery/Utility");
+                  call.perform();
+                }
+
+  # Auto Mode Switching - runs every 2 minutes
+  - interval: 120s
+    then:
+      - if:
+          condition:
+            switch.is_on: switch_auto_mode
+          then:
+            - lambda: |-
+                float battery_pct = id(battery_percentage).state;
+                float pv_power = 0.0;
+                float load_pct = 0.0;
+
+                if (id(total_pv_power).has_state()) {
+                  pv_power = id(total_pv_power).state;
+                }
+                if (id(inverter0_output_load_percent).has_state()) {
+                  load_pct = id(inverter0_output_load_percent).state;
+                }
+
+                // Prevent rapid mode switching (minimum 5 minutes between switches)
+                unsigned long now = millis();
+                if ((now - id(last_mode_switch_time)) < 300000) {
+                  return;
+                }
+
+                // Auto switch charger priority based on conditions
+                if (!isnan(battery_pct)) {
+                  if (pv_power > 500 && battery_pct < 90) {
+                    ESP_LOGI("automation", "Good solar production, prioritizing solar charging");
+                    id(inverter0_charger_source_priority_select).make_call().set_option("Solar first").perform();
+                    id(last_mode_switch_time) = now;
+                  } else if (battery_pct < 30 && pv_power < 200) {
+                    ESP_LOGI("automation", "Low battery & low solar, enabling grid assist");
+                    id(inverter0_charger_source_priority_select).make_call().set_option("Solar and utility").perform();
+                    id(last_mode_switch_time) = now;
+                  }
+                }
+
+  # Load Shedding Monitor - runs every 15 seconds
+  - interval: 15s
+    then:
+      - if:
+          condition:
+            switch.is_on: switch_load_shedding
+          then:
+            - lambda: |-
+                float battery_pct = id(battery_percentage).state;
+                float critical_level = id(num_critical_battery).state;
+                float low_level = id(num_low_battery_alert).state;
+
+                if (!isnan(battery_pct)) {
+                  if (battery_pct <= critical_level) {
+                    ESP_LOGW("automation", "CRITICAL battery level: %.0f%% - Load shedding active", battery_pct);
+                    // In a real scenario, you would trigger relay outputs here
+                  } else if (battery_pct <= low_level) {
+                    ESP_LOGW("automation", "Low battery warning: %.0f%%", battery_pct);
+                  }
+                }
